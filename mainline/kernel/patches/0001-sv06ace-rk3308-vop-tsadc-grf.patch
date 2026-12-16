@@ -1,0 +1,208 @@
+diff --git Documentation/devicetree/bindings/display/rockchip/rockchip-vop.yaml Documentation/devicetree/bindings/display/rockchip/rockchip-vop.yaml
+index 8b5f58103..6a8339f91 100644
+--- Documentation/devicetree/bindings/display/rockchip/rockchip-vop.yaml
++++ Documentation/devicetree/bindings/display/rockchip/rockchip-vop.yaml
+@@ -26,6 +26,7 @@ properties:
+       - rockchip,rk3188-vop
+       - rockchip,rk3228-vop
+       - rockchip,rk3288-vop
++      - rockchip,rk3308-vop
+       - rockchip,rk3328-vop
+       - rockchip,rk3366-vop
+       - rockchip,rk3368-vop
+diff --git drivers/gpu/drm/rockchip/rockchip_vop_reg.c drivers/gpu/drm/rockchip/rockchip_vop_reg.c
+index d1f788763..71643e12d 100644
+--- drivers/gpu/drm/rockchip/rockchip_vop_reg.c
++++ drivers/gpu/drm/rockchip/rockchip_vop_reg.c
+@@ -393,6 +393,30 @@ static const struct vop_data px30_vop_lit = {
+ 	.max_output = { 1920, 1080 },
+ };
+ 
++/*
++ * RK3308 has a single "VOP lite" (v2.7) with the same register layout as the
++ * PX30 VOPs: win0 (full, with scaler) and win1 (lite), and an internal RGB
++ * output. Values follow the Rockchip BSP (rk3308_vop in the vendor 5.10 tree).
++ */
++static const struct vop_win_data rk3308_vop_win_data[] = {
++	{ .base = 0x00, .phy = &px30_win0_data,
++	  .type = DRM_PLANE_TYPE_PRIMARY },
++	{ .base = 0x00, .phy = &px30_win1_data,
++	  .type = DRM_PLANE_TYPE_OVERLAY },
++};
++
++static const struct vop_data rk3308_vop = {
++	.version = VOP_VERSION(2, 7),
++	.intr = &px30_intr,
++	.feature = VOP_FEATURE_INTERNAL_RGB,
++	.common = &px30_common,
++	.modeset = &px30_modeset,
++	.output = &px30_output,
++	.win = rk3308_vop_win_data,
++	.win_size = ARRAY_SIZE(rk3308_vop_win_data),
++	.max_output = { 1920, 1080 },
++};
++
+ static const struct vop_scl_regs rk3066_win_scl = {
+ 	.scale_yrgb_x = VOP_REG(RK3066_WIN0_SCL_FACTOR_YRGB, 0xffff, 0x0),
+ 	.scale_yrgb_y = VOP_REG(RK3066_WIN0_SCL_FACTOR_YRGB, 0xffff, 16),
+@@ -1247,6 +1271,8 @@ static const struct of_device_id vop_driver_dt_match[] = {
+ 	  .data = &rk3188_vop },
+ 	{ .compatible = "rockchip,rk3288-vop",
+ 	  .data = &rk3288_vop },
++	{ .compatible = "rockchip,rk3308-vop",
++	  .data = &rk3308_vop },
+ 	{ .compatible = "rockchip,rk3368-vop",
+ 	  .data = &rk3368_vop },
+ 	{ .compatible = "rockchip,rk3366-vop",
+diff --git drivers/soc/rockchip/grf.c drivers/soc/rockchip/grf.c
+index 1f070e0be..5b89b5a05 100644
+--- drivers/soc/rockchip/grf.c
++++ drivers/soc/rockchip/grf.c
+@@ -76,6 +76,23 @@ static const struct rockchip_grf_info rk3288_grf __initconst = {
+ 	.num_values = ARRAY_SIZE(rk3288_defaults),
+ };
+ 
++#define RK3308_GRF_SOC_CON3		0x30c
++#define RK3308_GRF_SOC_CON13		0x608
++
++static const struct rockchip_grf_value rk3308_defaults[] __initconst = {
++	{ "uart dma mask", RK3308_GRF_SOC_CON3, FIELD_PREP_WM16_CONST(GENMASK(14, 10), 0) },
++	/*
++	 * With no card detected, the SoC reroutes uart2-m1 onto GPIO4_D2/D3,
++	 * which are also SDMMC D2/D3: this breaks 4-bit SDIO devices on sdmmc.
++	 */
++	{ "uart2 auto switching", RK3308_GRF_SOC_CON13, FIELD_PREP_WM16_CONST(BIT(12), 0) },
++};
++
++static const struct rockchip_grf_info rk3308_grf __initconst = {
++	.values = rk3308_defaults,
++	.num_values = ARRAY_SIZE(rk3308_defaults),
++};
++
+ #define RK3328_GRF_SOC_CON4		0x410
+ 
+ static const struct rockchip_grf_value rk3328_defaults[] __initconst = {
+@@ -169,6 +186,9 @@ static const struct of_device_id rockchip_grf_dt_match[] __initconst = {
+ 	}, {
+ 		.compatible = "rockchip,rk3288-grf",
+ 		.data = (void *)&rk3288_grf,
++	}, {
++		.compatible = "rockchip,rk3308-grf",
++		.data = (void *)&rk3308_grf,
+ 	}, {
+ 		.compatible = "rockchip,rk3328-grf",
+ 		.data = (void *)&rk3328_grf,
+diff --git drivers/thermal/rockchip_thermal.c drivers/thermal/rockchip_thermal.c
+index c49ddf70f..37527d864 100644
+--- drivers/thermal/rockchip_thermal.c
++++ drivers/thermal/rockchip_thermal.c
+@@ -64,6 +64,9 @@ struct chip_tsadc_table {
+ 	unsigned int length;
+ 	u32 data_mask;
+ 	enum adc_sort_mode mode;
++	/* linear code<->temp conversion instead of a table (RK3308B-S) */
++	int kNum;
++	int bNum;
+ };
+ 
+ /**
+@@ -86,6 +89,8 @@ struct chip_tsadc_table {
+  * @table: the chip-specific conversion table
+  */
+ struct rockchip_tsadc_chip {
++	/* settle time in us after enabling, before the first conversion is valid */
++	int conversion_time;
+ 	/* The sensor id of chip correspond to the ADC channel */
+ 	int chn_offset;
+ 	int chn_num;
+@@ -582,6 +587,9 @@ static u32 rk_tsadcv2_temp_to_code(const struct chip_tsadc_table *table,
+ 	unsigned int denom;
+ 	u32 error = table->data_mask;
+ 
++	if (table->kNum)
++		return (((temp / 1000) * table->kNum) / 1000 + table->bNum);
++
+ 	low = 0;
+ 	high = (table->length - 1) - 1; /* ignore the last check for table */
+ 	mid = (high + low) / 2;
+@@ -635,6 +643,14 @@ static int rk_tsadcv2_code_to_temp(const struct chip_tsadc_table *table,
+ 	unsigned int num;
+ 	unsigned long denom;
+ 
++	if (table->kNum) {
++		*temp = (((int)(code & table->data_mask) - table->bNum) * 10000 /
++			 table->kNum) * 100;
++		if (*temp < -40000 || *temp > RK_MAX_TEMP)
++			return -EAGAIN;	/* not converted yet or bogus */
++		return 0;
++	}
++
+ 	WARN_ON(table->length < 2);
+ 
+ 	switch (table->mode) {
+@@ -1211,6 +1227,34 @@ static const struct rockchip_tsadc_chip rk3328_tsadc_data = {
+ 	},
+ };
+ 
++/*
++ * RK3308B-S: different sensor than RK3308/RK3328. Linear conversion
++ * (k=2699, b=2796), v2 control (no Q_SEL), 4 MHz tsadc clock (set in DT via
++ * assigned-clock-rates), from the Rockchip BSP rk3308bs_tsadc_data.
++ */
++static const struct rockchip_tsadc_chip rk3308bs_tsadc_data = {
++	/* cpu */
++	.chn_offset = 0,
++	.chn_num = 1,
++	.conversion_time = 2100, /* us */
++	.grf_required = false,
++	.tshut_mode = TSHUT_MODE_CRU,
++	.tshut_temp = 95000,
++	.initialize = rk_tsadcv2_initialize,
++	.irq_ack = rk_tsadcv3_irq_ack,
++	.control = rk_tsadcv2_control,
++	.get_temp = rk_tsadcv2_get_temp,
++	.set_alarm_temp = rk_tsadcv2_alarm_temp,
++	.set_tshut_temp = rk_tsadcv2_tshut_temp,
++	.set_tshut_mode = rk_tsadcv2_tshut_mode,
++	.table = {
++		.kNum = 2699,
++		.bNum = 2796,
++		.data_mask = TSADCV2_DATA_MASK,
++		.mode = ADC_INCREMENT,
++	},
++};
++
+ static const struct rockchip_tsadc_chip rk3366_tsadc_data = {
+ 	/* cpu, gpu */
+ 	.chn_offset = 0,
+@@ -1367,6 +1411,10 @@ static const struct of_device_id of_rockchip_thermal_match[] = {
+ 		.compatible = "rockchip,rk3288-tsadc",
+ 		.data = (void *)&rk3288_tsadc_data,
+ 	},
++	{
++		.compatible = "rockchip,rk3308bs-tsadc",
++		.data = (void *)&rk3308bs_tsadc_data,
++	},
+ 	{
+ 		.compatible = "rockchip,rk3328-tsadc",
+ 		.data = (void *)&rk3328_tsadc_data,
+@@ -1777,6 +1825,9 @@ static int rockchip_thermal_probe(struct platform_device *pdev)
+ 				     "failed to request tsadc irq.\n");
+ 
+ 	thermal->chip->control(thermal->regs, true);
++	if (thermal->chip->conversion_time)
++		usleep_range(thermal->chip->conversion_time,
++			     thermal->chip->conversion_time + 50);
+ 
+ 	for (i = 0; i < thermal->chip->chn_num; i++) {
+ 		rockchip_thermal_toggle_sensor(&thermal->sensors[i], true);
+@@ -1866,6 +1917,9 @@ static int __maybe_unused rockchip_thermal_resume(struct device *dev)
+ 	}
+ 
+ 	thermal->chip->control(thermal->regs, true);
++	if (thermal->chip->conversion_time)
++		usleep_range(thermal->chip->conversion_time,
++			     thermal->chip->conversion_time + 50);
+ 
+ 	for (i = 0; i < thermal->chip->chn_num; i++)
+ 		rockchip_thermal_toggle_sensor(&thermal->sensors[i], true);

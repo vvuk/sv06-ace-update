@@ -1,0 +1,7 @@
+work/
+out/
+*.img
+*.ko
+loader/*.bin
+live.syms
+__pycache__/

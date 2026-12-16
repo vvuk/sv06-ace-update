@@ -1,0 +1,627 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Sovol SV06 ACE mainboard (Mellow FLY design, Rockchip RK3308B-S).
+ * DRAFT, ported from the vendor 5.10 DTB ("RK3308B-S evb analog mic v11
+ * board", dts/live.dts) onto mainline rk3308.dtsi. Not yet booted.
+ *
+ * Board facts (from the running system):
+ *   - debug console UART3 m1 (GPIO0_C1/C2), 1500000 8N1 (vendor: ttyFIQ0)
+ *   - UART1 -> mainboard Klipper MCU (STM32F407/GD32F425 build), 250000 baud.
+ *     Klipper's printer.cfg uses /dev/ttyS1; the serial1 alias keeps that.
+ *   - USB host (EHCI/OHCI) -> hub -> toolhead MCU (USB CDC), camera, USB stick
+ *   - SPI1 m1, CS GPIO2_B5 -> bed LIS2DW accelerometer (Klipper host MCU, spidev)
+ *   - I2C3 m0 -> Goodix GT911 touch @0x5d
+ *   - 480x272 parallel RGB panel on the VOP (needs the rk3308 VOP patch,
+ *     0001-drm-rockchip-vop-add-rk3308-vop-support.patch), backlight on PWM1
+ *   - SDIO Wi-Fi RTL8189FS (Fn-Link) on the sdmmc controller
+ *   - 8 GB eMMC, 8-bit
+ */
+
+/dts-v1/;
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/leds/common.h>
+#include "rk3308.dtsi"
+
+/ {
+	model = "Sovol SV06 ACE";
+	compatible = "sovol,sv06-ace", "rockchip,rk3308";
+
+	aliases {
+		mmc0 = &emmc;
+		mmc1 = &sdmmc;
+		/* serial0..4 = uart0..4 come from rk3308.dtsi: uart1 stays ttyS1 */
+	};
+
+	chosen {
+		bootargs = "earlycon=uart8250,mmio32,0xff0d0000 console=ttyS3,1500000n8 root=PARTUUID=614e0000-0000-4b53-8000-1d28000054a9 rootfstype=ext4 rootwait rw vt.global_cursor_default=0";
+		stdout-path = "serial3:1500000n8";
+	};
+
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		/* vendor: <&pwm1 0 25000 0>, 256 linear levels, default 200 */
+		pwms = <&pwm1 0 25000 0>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		default-brightness-level = <200>;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&green_led_pin>, <&blue_led_pin>;
+
+		/* vendor labels: rockpis:green:power / rockpis:blue:user */
+		led-power {
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_POWER;
+			gpios = <&gpio0 RK_PA6 GPIO_ACTIVE_HIGH>;
+			default-state = "on";
+		};
+
+		led-user {
+			color = <LED_COLOR_ID_BLUE>;
+			function = LED_FUNCTION_HEARTBEAT;
+			gpios = <&gpio0 RK_PA5 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "heartbeat";
+		};
+	};
+
+	panel {
+		/*
+		 * TODO: real panel part number unknown. panel-dpi needs a
+		 * specific compatible first; this one is a placeholder.
+		 */
+		compatible = "sovol,sv06-ace-panel", "panel-dpi";
+		backlight = <&backlight>;
+		/*
+		 * Vendor also had enable-gpios = <&gpio1 RK_PA3 GPIO_ACTIVE_LOW>,
+		 * but GPIO1_A3 is muxed to the LCDC in the same DT (lcdc-ctl), so
+		 * that GPIO can't have done anything. Left out.
+		 * The vendor reset-gpios (GPIO0_C4, active low) isn't supported by
+		 * panel-simple; it's held deasserted by the hog in &gpio0 below.
+		 */
+		rotation = <180>;	/* panel is mounted upside down: console showed bottom-right */
+		width-mm = <95>;	/* TODO: measure; 4.3" 480x272 is ~95x54 */
+		height-mm = <54>;
+
+		/* vendor display-timings/timing3 (native-mode), U-Boot: 480x272p57 */
+		panel-timing {
+			clock-frequency = <9000000>;
+			hactive = <480>;
+			vactive = <272>;
+			hfront-porch = <8>;
+			hsync-len = <4>;
+			hback-porch = <43>;
+			vfront-porch = <8>;
+			vsync-len = <4>;
+			vback-porch = <12>;
+			hsync-active = <1>;
+			vsync-active = <1>;
+			de-active = <1>;
+			pixelclk-active = <1>;
+		};
+
+		port {
+			panel_in_vop: endpoint {
+				remote-endpoint = <&vop_out_panel>;
+			};
+		};
+	};
+
+	/*
+	 * RK3308 VOP: not in mainline rk3308.dtsi. Node from the Rockchip BSP
+	 * rk3308.dtsi (no IOMMU on RK3308). The internal RGB encoder in
+	 * rockchip_drm_vop finds the panel through this port. The gamma LUT
+	 * region (0xff2e0a00) is left out because the driver patch doesn't
+	 * use it.
+	 */
+	vop: vop@ff2e0000 {
+		compatible = "rockchip,rk3308-vop";
+		reg = <0x0 0xff2e0000 0x0 0x1fc>;
+		interrupts = <GIC_SPI 46 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&cru ACLK_VOP>, <&cru DCLK_VOP>, <&cru HCLK_VOP>;
+		clock-names = "aclk_vop", "dclk_vop", "hclk_vop";
+		resets = <&cru SRST_VOP_A>, <&cru SRST_VOP_H>, <&cru SRST_VOP_D>;
+		reset-names = "axi", "ahb", "dclk";
+		pinctrl-names = "default";
+		pinctrl-0 = <&lcdc_ctl>, <&lcdc_rgb888_m0>;
+
+		vop_out: port {
+			vop_out_panel: endpoint {
+				remote-endpoint = <&panel_in_vop>;
+			};
+		};
+	};
+
+	display-subsystem {
+		compatible = "rockchip,display-subsystem";
+		ports = <&vop_out>;
+	};
+
+	/*
+	 * TSADC: missing from mainline rk3308.dtsi (node from the BSP). The
+	 * RK3308B-S sensor is NOT the rk3328 one: it needs the linear
+	 * "rockchip,rk3308bs-tsadc" driver data (see the thermal patch), a 4 MHz
+	 * tsadc clock and tshut polarity high, as in the vendor DT. With the
+	 * rk3328 table the first reading was "critical" and the kernel shut down.
+	 * Klipper's [temperature_sensor soc] reads thermal_zone0.
+	 */
+	tsadc: tsadc@ff1f0000 {
+		compatible = "rockchip,rk3308bs-tsadc";
+		reg = <0x0 0xff1f0000 0x0 0x100>;
+		interrupts = <GIC_SPI 38 IRQ_TYPE_LEVEL_HIGH>;
+		rockchip,grf = <&grf>;
+		clocks = <&cru SCLK_TSADC>, <&cru PCLK_TSADC>;
+		clock-names = "tsadc", "apb_pclk";
+		assigned-clocks = <&cru SCLK_TSADC>;
+		assigned-clock-rates = <4000000>;
+		resets = <&cru SRST_TSADC>;
+		reset-names = "tsadc-apb";
+		/*
+		 * Keep the OTP pin a plain GPIO in every state, as the vendor DT
+		 * does ("gpio" state; "otpout" only for GPIO tshut mode). Muxing
+		 * it to TSADC_SHUT with polarity high reset the board at probe.
+		 * Over-temperature protection still works through the CRU reset.
+		 */
+		pinctrl-names = "init", "default", "sleep";
+		pinctrl-0 = <&tsadc_otp_pin>;
+		pinctrl-1 = <&tsadc_otp_pin>;
+		pinctrl-2 = <&tsadc_otp_pin>;
+		#thermal-sensor-cells = <1>;
+		rockchip,hw-tshut-temp = <120000>;
+		rockchip,hw-tshut-mode = <0>;		/* CRU reset */
+		rockchip,hw-tshut-polarity = <1>;	/* as vendor */
+	};
+
+	thermal-zones {
+		soc_thermal: soc-thermal {
+			polling-delay-passive = <20>;
+			polling-delay = <1000>;
+			thermal-sensors = <&tsadc 0>;
+
+			trips {
+				soc_alert: trip-point-0 {
+					temperature = <85000>;
+					hysteresis = <2000>;
+					type = "passive";
+				};
+				soc_crit: soc-crit {
+					temperature = <115000>;
+					hysteresis = <2000>;
+					type = "critical";
+				};
+			};
+
+			cooling-maps {
+				map0 {
+					trip = <&soc_alert>;
+					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+				};
+			};
+		};
+	};
+
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_enable_h>;
+		reset-gpios = <&gpio0 RK_PA2 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <100>;	/* TODO: tune; vendor had none */
+	};
+
+	vcc5v0_sys: regulator-5v0-vcc-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc_io: regulator-3v3-vcc-io {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_io";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vcc5v0_sys>;
+	};
+
+	vcc_1v8: regulator-1v8-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_1v8";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&vcc_io>;
+	};
+
+	vcc_ddr: regulator-1v5-vcc-ddr {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_ddr";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1500000>;
+		regulator-max-microvolt = <1500000>;
+		vin-supply = <&vcc5v0_sys>;
+	};
+
+	/* vendor: pwm-regulator on PWM0, 5000 ns, inverted, 827..1340 mV */
+	vdd_core: regulator-vdd-core {
+		compatible = "pwm-regulator";
+		pwms = <&pwm0 0 5000 1>;
+		pwm-supply = <&vcc5v0_sys>;
+		regulator-name = "vdd_core";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <827000>;
+		regulator-max-microvolt = <1340000>;
+		regulator-settling-time-up-us = <250>;
+	};
+
+	vbus_host: regulator-5v0-vbus-host {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpios = <&gpio0 RK_PC5 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&usb_drv>;
+		regulator-name = "vbus_host";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc5v0_sys>;
+	};
+};
+
+/*
+ * RK3308B-S CPU OPPs, from the vendor rk3308bs-cpu0-opp-table (nominal
+ * voltages; the vendor's leakage/PVTM voltage bins are dropped).
+ * The mainline table is for plain RK3308: 950 mV at 408/600 MHz and
+ * 1025 mV at 816 MHz, which is higher than the B-S needs and still safe.
+ * B-S max is 1.2 V.
+ */
+&cpu0_opp_table {
+	/delete-node/ opp-408000000;
+	/delete-node/ opp-600000000;
+	/delete-node/ opp-816000000;
+	/delete-node/ opp-1008000000;
+
+	opp-408000000 {
+		opp-hz = /bits/ 64 <408000000>;
+		opp-microvolt = <850000 850000 1200000>;
+		clock-latency-ns = <40000>;
+		opp-suspend;
+	};
+	opp-600000000 {
+		opp-hz = /bits/ 64 <600000000>;
+		opp-microvolt = <900000 900000 1200000>;
+		clock-latency-ns = <40000>;
+	};
+	opp-816000000 {
+		opp-hz = /bits/ 64 <816000000>;
+		opp-microvolt = <1000000 1000000 1200000>;
+		clock-latency-ns = <40000>;
+	};
+	opp-1008000000 {
+		opp-hz = /bits/ 64 <1008000000>;
+		opp-microvolt = <1125000 1125000 1200000>;
+		clock-latency-ns = <40000>;
+	};
+	opp-1104000000 {
+		opp-hz = /bits/ 64 <1104000000>;
+		opp-microvolt = <1200000 1200000 1200000>;
+		clock-latency-ns = <40000>;
+	};
+};
+
+&cpu0 {
+	cpu-supply = <&vdd_core>;
+};
+
+&emmc {
+	bus-width = <8>;
+	cap-mmc-highspeed;
+	/*
+	 * Vendor DT also had mmc-hs200-1_8v (vqmmc = vcc_1v8, io-domain vccio3
+	 * at 1.8 V). U-Boot ran the eMMC at 52 MHz HS. Start without HS200 and
+	 * add it once the board is stable.
+	 */
+	/* mmc-hs200-1_8v; */
+	no-sd;
+	no-sdio;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&emmc_bus8 &emmc_clk &emmc_cmd &emmc_pwren>;
+	vmmc-supply = <&vcc_io>;
+	vqmmc-supply = <&vcc_1v8>;
+	status = "okay";
+};
+
+&gpio0 {
+	/* panel reset (vendor reset-gpios, active low): keep it deasserted */
+	lcd-reset-hog {
+		gpio-hog;
+		gpios = <RK_PC4 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "lcd-reset-n";
+	};
+};
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3m0_xfer>;
+	clock-frequency = <80000>;	/* vendor: 0x13880 */
+	status = "okay";
+
+	touchscreen@5d {
+		compatible = "goodix,gt911";
+		reg = <0x5d>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PB0 IRQ_TYPE_EDGE_RISING>;
+		irq-gpios = <&gpio0 RK_PB0 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0 RK_PA7 GPIO_ACTIVE_HIGH>;	/* vendor flag 0x01 = active low? TODO verify */
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_int &touch_rst>;
+		AVDD28-supply = <&vcc_io>;	/* TODO: real rail unknown */
+		VDDIO-supply = <&vcc_io>;
+		/*
+		 * Vendor DT: touchscreen-size 800x480, but the panel is 480x272.
+		 * The GT911 reports its own configured resolution. Check
+		 * orientation and scaling on hardware (touchscreen-size-x/y,
+		 * touchscreen-inverted-*, touchscreen-swapped-x-y).
+		 */
+	};
+};
+
+&io_domains {
+	vccio0-supply = <&vcc_io>;
+	vccio1-supply = <&vcc_io>;
+	vccio2-supply = <&vcc_io>;
+	vccio3-supply = <&vcc_1v8>;	/* eMMC IO at 1.8 V, as in vendor DT */
+	vccio4-supply = <&vcc_io>;
+	vccio5-supply = <&vcc_io>;
+	status = "okay";
+};
+
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&rtc_32k>;
+
+	/*
+	 * RK3308B-S drive strength: the B-S (SMIC process) uses a 3-bit code into
+	 * {0, 2, 4, 6, 6, 8, 10, 12} mA (bit 2 in the slew-rate register), but mainline
+	 * pinctrl uses the RK3308 table {2, 4, 8, 12} mA. So mainline's "4 mA" (code 01)
+	 * is really 2 mA here. Until pinctrl-rockchip knows the B-S, use codes that give
+	 * the vendor values: drive-strength = <8> -> code 10 -> 4 mA, <12> -> code 11 -> 6 mA.
+	 */
+	pcfg_bs_pull_none_4ma: pcfg-bs-pull-none-4ma {
+		bias-disable;
+		drive-strength = <8>;
+	};
+
+	pcfg_bs_pull_none_6ma: pcfg-bs-pull-none-6ma {
+		bias-disable;
+		drive-strength = <12>;
+	};
+
+	pcfg_bs_pull_up_4ma: pcfg-bs-pull-up-4ma {
+		bias-pull-up;
+		drive-strength = <8>;
+	};
+
+	pcfg_bs_pull_up_6ma: pcfg-bs-pull-up-6ma {
+		bias-pull-up;
+		drive-strength = <12>;
+	};
+
+	lcdc {
+		/* from vendor DT: GPIO1_A0..GPIO1_C5 func 1, drive "4-6ma" = 6 mA on the B-S */
+		lcdc_ctl: lcdc-ctl {
+			rockchip,pins =
+				<1 RK_PA0 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA1 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA2 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA3 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA4 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA5 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA6 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PA7 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB0 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB1 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB2 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB3 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB4 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB5 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB6 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PB7 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC0 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC1 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC2 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC3 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC4 1 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC5 1 &pcfg_bs_pull_none_6ma>;
+		};
+
+		/* GPIO1_C6/C7 func 6, GPIO2_B1/B2/B7/C0 func 3 */
+		lcdc_rgb888_m0: lcdc-rgb888-m0 {
+			rockchip,pins =
+				<1 RK_PC6 6 &pcfg_bs_pull_none_6ma>,
+				<1 RK_PC7 6 &pcfg_bs_pull_none_6ma>,
+				<2 RK_PB1 3 &pcfg_bs_pull_none_6ma>,
+				<2 RK_PB2 3 &pcfg_bs_pull_none_6ma>,
+				<2 RK_PB7 3 &pcfg_bs_pull_none_6ma>,
+				<2 RK_PC0 3 &pcfg_bs_pull_none_6ma>;
+		};
+	};
+
+	leds {
+		green_led_pin: green-led-pin {
+			rockchip,pins = <0 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+		blue_led_pin: blue-led-pin {
+			rockchip,pins = <0 RK_PA5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	touchscreen {
+		touch_int: touch-int {
+			rockchip,pins = <0 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+		touch_rst: touch-rst {
+			rockchip,pins = <0 RK_PA7 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	usb {
+		usb_drv: usb-drv {
+			rockchip,pins = <0 RK_PC5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	wifi {
+		wifi_enable_h: wifi-enable-h {
+			rockchip,pins = <0 RK_PA2 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+		wifi_host_wake: wifi-host-wake {
+			rockchip,pins = <0 RK_PA0 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+	};
+};
+
+&pwm0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm0_pin_pull_down>;
+	status = "okay";
+};
+
+&pwm1 {
+	status = "okay";	/* backlight */
+};
+
+&saradc {
+	vref-supply = <&vcc_1v8>;
+	status = "okay";
+};
+
+/* SDIO Wi-Fi (RTL8189FS, out-of-tree driver) on the "sdmmc" controller */
+&sdmmc {
+	bus-width = <4>;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	max-frequency = <50000000>;	/* vendor: 150 MHz max; SDIO HS is 50 */
+	rockchip,default-sample-phase = <90>;	/* as vendor; Wi-Fi fw download failed without it */
+	mmc-pwrseq = <&sdio_pwrseq>;
+	non-removable;
+	no-mmc;
+	no-sd;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc_bus4 &sdmmc_clk &sdmmc_cmd &sdmmc_pwren>;	/* pwren: as vendor */
+	vmmc-supply = <&vcc_io>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+	/*
+	 * Wake-host is GPIO0_A0 (wifi_host_wake pinctrl above). rtl8189fs uses
+	 * in-band SDIO interrupts and has no DT binding, so it is not wired up.
+	 */
+};
+
+/* Bed LIS2DW accelerometer, driven from userspace by klipper_mcu via spidev */
+&spi1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spi1m1_miso &spi1m1_mosi &spi1m1_clk>;
+	cs-gpios = <&gpio2 RK_PB5 GPIO_ACTIVE_LOW>;
+	/*
+	 * The mainline rk3308.dtsi spi1 node defaults to the m0 pins; the
+	 * vendor board uses m1 and a GPIO chip select.
+	 */
+	status = "okay";
+
+	spidev@0 {
+		/*
+		 * The vendor DT used "rockchip,spidev", which mainline spidev
+		 * doesn't match. "rohm,dh2228fv" is in spidev's OF table, so
+		 * /dev/spidev1.0 appears with no extra setup. The alternative
+		 * is compatible = "st,lis2dw12" plus a udev driver_override to
+		 * spidev (st_accel_spi must not bind it).
+		 */
+		compatible = "rohm,dh2228fv";
+		reg = <0>;
+		spi-max-frequency = <5000000>;
+	};
+};
+
+/* UART0 + CTS: the vendor DT enables it, but nothing seems attached (ttyS0
+ * tx:88 rx:0); a BT leftover from the EVB. TODO: check the board. */
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_xfer &uart0_cts>;
+	status = "okay";
+};
+
+/* Mainboard Klipper MCU ([mcu] serial: /dev/ttyS1, 250000 baud) */
+&uart1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart1_xfer>;
+	status = "okay";
+};
+
+/* Debug console: UART3 m1 (GPIO0_C1/C2), not the dtsi default m0 */
+&uart3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart3m1_xfer>;
+	status = "okay";
+};
+
+&u2phy {
+	status = "okay";
+};
+
+&u2phy_host {
+	phy-supply = <&vbus_host>;
+	status = "okay";
+};
+
+&u2phy_otg {
+	status = "okay";
+};
+
+&usb_host_ehci {
+	status = "okay";
+};
+
+&usb_host_ohci {
+	status = "okay";
+};
+
+/* USB-C OTG (behind the red DIP switch); peripheral mode for adb/ums/gadget */
+&usb20_otg {
+	dr_mode = "peripheral";	/* TODO: vendor had "otg"; check the DIP switch's role */
+	status = "okay";
+};
+
+/* SDIO Wi-Fi pins at the vendor's drive strengths (see the B-S note in &pinctrl) */
+&sdmmc_clk {
+	rockchip,pins = <4 RK_PD5 1 &pcfg_bs_pull_none_6ma>;
+};
+
+&sdmmc_cmd {
+	rockchip,pins = <4 RK_PD4 1 &pcfg_bs_pull_up_4ma>;
+};
+
+&sdmmc_bus4 {
+	rockchip,pins =
+		<4 RK_PD0 1 &pcfg_bs_pull_up_6ma>,
+		<4 RK_PD1 1 &pcfg_bs_pull_up_6ma>,
+		<4 RK_PD2 1 &pcfg_bs_pull_up_6ma>,
+		<4 RK_PD3 1 &pcfg_bs_pull_up_6ma>;
+};
+
+&sdmmc_pwren {
+	rockchip,pins = <4 RK_PD6 1 &pcfg_bs_pull_none_4ma>;
+};
