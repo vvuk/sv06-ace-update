@@ -19,7 +19,7 @@ These are working notes from doing this on one printer. They're written for a re
 | `mainline/dts/` | Device tree for the SV06 ACE mainboard on mainline Linux |
 | `mainline/notes/` | Research notes and a draft Armbian board file |
 | `toolhead/` | Flash the toolhead MCU over USB through Sovol's bootloader, plus a one-shot udev recovery for a toolhead that won't start, the bootloader protocol, and a Katapult patch for replacing it with Katapult over USB (step 7) |
-| `tools/` | `sercon.py` (1.5 Mbaud debug-UART helper: log, stop U‑Boot, send commands), `ramboot.sh` (boot a test kernel from RAM, no flashing), `regdump.py` (dump GRF pin/CRU/dw_mmc registers via /dev/mem, to diff vendor vs mainline), `boot-select.sh` (choose mainline or the vendor kernel at next boot) |
+| `tools/` | `sercon.py` (1.5 Mbaud debug-UART helper: log, stop U‑Boot, send commands), `ramboot.sh` (boot a test kernel from RAM, no flashing), `regdump.py` (dump GRF pin/CRU/dw_mmc registers via /dev/mem, to diff vendor vs mainline), `boot-select.sh` (choose mainline or the vendor kernel at next boot), `display-fix.sh` (runtime workaround for the mainline display bugs: VOP pixel clock edge and the RK3308B mux of LCD D23; run as root after each boot until the kernel patch has them) |
 
 Nothing here contains Sovol's binaries or your printer's data. The scripts expect your own backup and Sovol's own files where needed.
 
