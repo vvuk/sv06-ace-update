@@ -1,0 +1,5 @@
+# One-shot toolhead recovery: when the Sovol toolhead bootloader (0483:5740) appears,
+# flash Klipper with toolhead-reflash.sh. That script deletes this rule on success.
+# Install as /etc/udev/rules.d/99-toolhead.rules; the script goes to /root/.
+ACTION=="add", SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", \
+  RUN+="/usr/bin/systemd-run --no-block /bin/sh -c '/root/toolhead-reflash.sh %k >> /root/toolhead-reflash.log 2>&1'"

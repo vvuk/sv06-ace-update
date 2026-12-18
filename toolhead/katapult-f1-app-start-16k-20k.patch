@@ -1,0 +1,24 @@
+diff --git a/src/stm32/Kconfig b/src/stm32/Kconfig
+index d45234c..97fe2c5 100644
+--- a/src/stm32/Kconfig
++++ b/src/stm32/Kconfig
+@@ -498,8 +498,10 @@ choice
+         bool "128KiB offset" if MACH_STM32H7 && !MACH_STM32H750
+     config STM32_APP_START_8000
+         bool "32KiB offset" if MACH_STM32F2 || MACH_STM32F4 || MACH_STM32H750
++    config STM32_APP_START_5000
++        bool "20KiB offset" if MACH_STM32F1
+     config STM32_APP_START_4000
+-        bool "16KiB offset" if MACH_STM32F2 || MACH_STM32F4
++        bool "16KiB offset" if MACH_STM32F2 || MACH_STM32F4 || MACH_STM32F1
+     config STM32_APP_START_2000
+         bool "8KiB offset" if MACH_STM32F0 || MACH_STM32F1 || MACH_STM32G0 || MACH_STM32G4
+     config STM32_APP_START_1000
+@@ -510,6 +512,7 @@ config LAUNCH_APP_ADDRESS
+     hex
+     default 0x8020000 if STM32_APP_START_20000
+     default 0x8008000 if STM32_APP_START_8000
++    default 0x8005000 if STM32_APP_START_5000
+     default 0x8004000 if STM32_APP_START_4000
+     default 0x8002000 if STM32_APP_START_2000
+     default 0x8001000 if STM32_APP_START_1000

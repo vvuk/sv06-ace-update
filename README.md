@@ -18,6 +18,7 @@ These are working notes from doing this on one printer. They're written for a re
 | `mainline/kernel/` | Kernel config fragment, patch (RK3308 VOP, RK3308B‑S TSADC, RK3308 GRF defaults), and `build.sh` producing Image/DTB/modules/boot.img (step 6) |
 | `mainline/dts/` | Device tree for the SV06 ACE mainboard on mainline Linux |
 | `mainline/notes/` | Research notes and a draft Armbian board file |
+| `toolhead/` | Flash the toolhead MCU over USB through Sovol's bootloader, plus a one-shot udev recovery for a toolhead that won't start, the bootloader protocol, and a Katapult patch for installing Katapult over USB (step 7) |
 | `tools/` | `sercon.py` (1.5 Mbaud debug-UART helper: log, stop U‑Boot, send commands), `ramboot.sh` (boot a test kernel from RAM, no flashing), `regdump.py` (dump GRF pin/CRU/dw_mmc registers via /dev/mem, to diff vendor vs mainline), `boot-select.sh` (choose mainline or the vendor kernel at next boot) |
 
 Nothing here contains Sovol's binaries or your printer's data. The scripts expect your own backup and Sovol's own files where needed.
@@ -288,6 +289,59 @@ Sovol's vendor U-Boot (2017.09) boots the mainline kernel fine, so replacing the
 
 - **DDR blob:** one can be generated with the rkbin tools, for DDR3 at 589 MHz with UART3 m1 at 1.5 Mbaud.
 - **Partition layout:** mainline U-Boot at sector 0x4000 collides with the stock `misc` partition, which this guide uses to choose the kernel. Mainline U-Boot would need a new GPT.
+
+## 7. Toolhead MCU: flash over USB, no DFU ✅
+
+The toolhead MCU (STM32F103) runs Sovol/Makerbase's own 20 KiB USB serial bootloader, not Katapult. After every reset it shows up for about 9 s as `0483:5740` "STM32 Virtual ComPort", then jumps to the app at `0x08005000`. The flasher is Sovol's `/root/hid-flash` (Makerbase-modified HID-Flash, aarch64). Steps 4–5 carry it over, together with the stock `/home/sovol/extra_mcu.bin`. The protocol is in `toolhead/bootloader-protocol.md`.
+
+**Klipper `make menuconfig` (matches the stock `extra_mcu.bin`):**
+- STM32
+- STM32F103
+- **20KiB bootloader**
+- 8 MHz crystal
+- USB (on PA11/PA12)
+
+Sovol's stock firmware adds HX711 commands (`config_hx71x`, `query_hx711_*`) that upstream Klipper lacks. With an upstream build, Sovol's `hx711.py` probing stops working unless you switch to upstream `load_cell`.
+
+**Flash (toolhead running Klipper):**
+1. Stop Klipper.
+2. Start a watcher that runs hid-flash as soon as the bootloader appears:
+   ```sh
+   sudo sh -c 'while ! ls /dev/serial/by-id/*STM32_Virtual_ComPort* >/dev/null 2>&1; do sleep 0.05; done
+     dev=$(basename $(readlink -f /dev/serial/by-id/*STM32_Virtual_ComPort*))
+     /root/hid-flash /path/to/klipper.bin $dev'
+   ```
+3. In another shell, reset the toolhead: run `~/klippy-env/bin/python ~/klipper/klippy/console.py /dev/serial/by-id/usb-Klipper_stm32f103xe_*`, then type `reset`.
+
+Gotchas:
+- **The 1200-baud bootloader request does nothing on this board.** Klipper only acts on it when the existing bootloader has a Katapult signature.
+- **Never point hid-flash at Klipper's own tty.** Its hello check accepts any reply, so it "flashes" Klipper: nothing is written, and the output is misleading.
+- **Sovol's bootloader doesn't check the app.** After its window it jumps to 0x08005000 unconditionally, so an interrupted or partial upload leaves a toolhead with no USB. Recover as below.
+
+**Optional: replace Sovol's bootloader with Katapult, over USB.** This worked on our toolhead. It needs a small Katapult patch, because upstream Katapult offers no 16 or 20 KiB application start on STM32F1: `toolhead/katapult-f1-app-start-16k-20k.patch`. There is no write protection: WRP is all `FF` and RDP is `A5`, and the flash controller unlocks normally.
+1. Apply the patch to Katapult. In `make menuconfig`, choose:
+   - STM32F103
+   - 8 MHz crystal
+   - USB on PA11/PA12
+   - **Application start offset: 20KiB**
+   - "Build Katapult deployment application" with a **20KiB** bootloader offset.
+2. Flash `out/deployer.bin` **once** with the hid-flash method above, and check it reaches `> Done!`. Within a few seconds the toolhead re-enumerates as `1d50:6177` (`usb-katapult_stm32f103xe_…`).
+3. Flash Klipper (still the 20 KiB offset) with `python3 scripts/flashtool.py -d /dev/serial/by-id/usb-katapult_* -f klipper.bin`. After that, Klipper's normal bootloader request works (`flashtool.py -r`, or Klipper's `make flash`).
+
+Don't use Katapult's 8 KiB application start here. The deployer only overwrites the first ~4.7 KiB, so 0x08002000 still holds old Sovol code. Katapult would treat that as a valid app and jump into it on any normal boot. With 20 KiB, a power cut before step 3 is harmless: the deployer is then the "app", and it just reboots into Katapult. 16 KiB also works (0x4000–0x5000 is blank), but then Klipper needs the 16 KiB offset.
+
+**Recovery: the toolhead shows no Klipper USB device.** Sovol's bootloader survives a bad app and still appears for about 9 s after power-on. That's too early to catch by hand, so let udev do it:
+1. Copy `toolhead/toolhead-reflash.sh` to `/root/` and set `fw=` inside it. It defaults to the stock `extra_mcu.bin`.
+2. Copy `toolhead/99-toolhead.rules` to `/etc/udev/rules.d/`.
+3. Run `echo cdc_acm > /etc/modules-load.d/cdc_acm.conf` so the port exists early in the window.
+4. Run `udevadm control --reload`, then power-cycle the printer.
+5. Check `/root/toolhead-reflash.log`. The script deletes the rule after a successful flash; otherwise it would reflash on every boot.
+
+What the script handles:
+- **Two udev events.** udev fires the add event twice, once live and once on coldplug replay, so the script takes a `flock`. Two hid-flash processes on one port corrupted the app on the first try.
+- **EAGAIN on the first write.** hid-flash doesn't retry, so the script does.
+- **EIO after "end".** The bootloader resets as soon as it gets "end", so the script also counts the reappearance of Klipper's port as success.
+- **`systemd-run` in the udev rule.** udev kills long-running RUN programs, so the flash runs as a separate unit.
 
 ## License
 
