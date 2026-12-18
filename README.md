@@ -18,7 +18,7 @@ These are working notes from doing this on one printer. They're written for a re
 | `mainline/kernel/` | Kernel config fragment, patch (RK3308 VOP, RK3308B‑S TSADC, RK3308 GRF defaults), and `build.sh` producing Image/DTB/modules/boot.img (step 6) |
 | `mainline/dts/` | Device tree for the SV06 ACE mainboard on mainline Linux |
 | `mainline/notes/` | Research notes and a draft Armbian board file |
-| `toolhead/` | Flash the toolhead MCU over USB through Sovol's bootloader, plus a one-shot udev recovery for a toolhead that won't start, the bootloader protocol, and a Katapult patch for installing Katapult over USB (step 7) |
+| `toolhead/` | Flash the toolhead MCU over USB through Sovol's bootloader, plus a one-shot udev recovery for a toolhead that won't start, the bootloader protocol, and a Katapult patch for replacing it with Katapult over USB (step 7) |
 | `tools/` | `sercon.py` (1.5 Mbaud debug-UART helper: log, stop U‑Boot, send commands), `ramboot.sh` (boot a test kernel from RAM, no flashing), `regdump.py` (dump GRF pin/CRU/dw_mmc registers via /dev/mem, to diff vendor vs mainline), `boot-select.sh` (choose mainline or the vendor kernel at next boot) |
 
 Nothing here contains Sovol's binaries or your printer's data. The scripts expect your own backup and Sovol's own files where needed.
@@ -318,17 +318,19 @@ Gotchas:
 - **Never point hid-flash at Klipper's own tty.** Its hello check accepts any reply, so it "flashes" Klipper: nothing is written, and the output is misleading.
 - **Sovol's bootloader doesn't check the app.** After its window it jumps to 0x08005000 unconditionally, so an interrupted or partial upload leaves a toolhead with no USB. Recover as below.
 
-**Optional: replace Sovol's bootloader with Katapult, over USB.** This worked on our toolhead. It needs a small Katapult patch, because upstream Katapult offers no 16 or 20 KiB application start on STM32F1: `toolhead/katapult-f1-app-start-16k-20k.patch`. There is no write protection: WRP is all `FF` and RDP is `A5`, and the flash controller unlocks normally.
-1. Apply the patch to Katapult. In `make menuconfig`, choose:
-   - STM32F103
-   - 8 MHz crystal
-   - USB on PA11/PA12
-   - **Application start offset: 20KiB**
-   - "Build Katapult deployment application" with a **20KiB** bootloader offset.
-2. Flash `out/deployer.bin` **once** with the hid-flash method above, and check it reaches `> Done!`. Within a few seconds the toolhead re-enumerates as `1d50:6177` (`usb-katapult_stm32f103xe_…`).
-3. Flash Klipper (still the 20 KiB offset) with `python3 scripts/flashtool.py -d /dev/serial/by-id/usb-katapult_* -f klipper.bin`. After that, Klipper's normal bootloader request works (`flashtool.py -r`, or Klipper's `make flash`).
+**Optional: replace Sovol's bootloader with Katapult, over USB ✅.** This needs no SWD and no DFU. There is no write protection: WRP is all `FF` and RDP is `A5`, and the flash controller unlocks normally. The chip is a medium-density STM32F103 with **128 KB** flash (1 KB pages) and 20 KB RAM, whatever "stm32f103xe" in the USB name says.
 
-Don't use Katapult's 8 KiB application start here. The deployer only overwrites the first ~4.7 KiB, so 0x08002000 still holds old Sovol code. Katapult would treat that as a valid app and jump into it on any normal boot. With 20 KiB, a power cut before step 3 is harmless: the deployer is then the "app", and it just reboots into Katapult. 16 KiB also works (0x4000–0x5000 is blank), but then Klipper needs the 16 KiB offset.
+Apply `toolhead/katapult-sv06ace-toolhead.patch` to Katapult; it was tested on upstream commit 3b973a4. It does two things:
+- It adds 16 KiB and 20 KiB application start options for STM32F1. Upstream offers only 4 and 8 KiB there.
+- It makes the deployer erase the first page at the new app address before writing Katapult, whenever that address is below the deployer's. Without that, stale Sovol code would look like a valid app.
+
+Every Katapult build here uses STM32F103, an 8 MHz crystal (72 MHz; checked in Sovol's clock setup and in the live RCC registers) and USB on PA11/PA12.
+
+1. **Replace Sovol's bootloader.** Build Katapult with **Application start offset: 20KiB**, plus the deployment application with a **20KiB** bootloader offset. Flash `out/deployer.bin` **once** using the hid-flash method above, and check it reaches `> Done!`. A few seconds later the toolhead enumerates as `1d50:6177` (`usb-katapult_stm32f103xe_…`). Until Klipper is flashed, a power cut is harmless: the deployer at 0x5000 just reboots into Katapult.
+2. **Optional: move the app down to 8 KiB** to get about 120 KB for Klipper. Rebuild Katapult with **Application start offset: 8KiB**, keeping the deployer at **20KiB**, because that's where the current Katapult launches apps. Flash the deployer with `python3 scripts/flashtool.py -d /dev/serial/by-id/usb-katapult_* -f out/deployer.bin`. It erases 0x08002000, writes the new Katapult, and reboots into it.
+3. **Flash Klipper** with the matching offset: "8KiB bootloader", or "20KiB bootloader" if you stopped after step 1. Use `flashtool.py -f klipper.bin`. After that, Klipper's normal bootloader request works (`flashtool.py -r`, or Klipper's `make flash`).
+
+Don't go straight to an 8 KiB Katapult with an unpatched deployer. The deployer only overwrites the first ~5 KiB, so 0x08002000 still holds old Sovol code. Katapult treats any first word other than `00000000`/`FFFFFFFF` as a valid app, so a normal boot (any boot without the request flag, such as after a power cut) would jump into that code, and only SWD could recover the toolhead. A 4 KiB application start isn't possible: Katapult is about 4.9 KiB.
 
 **Recovery: the toolhead shows no Klipper USB device.** Sovol's bootloader survives a bad app and still appears for about 9 s after power-on. That's too early to catch by hand, so let udev do it:
 1. Copy `toolhead/toolhead-reflash.sh` to `/root/` and set `fw=` inside it. It defaults to the stock `extra_mcu.bin`.

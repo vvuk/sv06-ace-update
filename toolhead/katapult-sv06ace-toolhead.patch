@@ -22,3 +22,26 @@ index d45234c..97fe2c5 100644
      default 0x8004000 if STM32_APP_START_4000
      default 0x8002000 if STM32_APP_START_2000
      default 0x8001000 if STM32_APP_START_1000
+diff --git a/src/deployer.c b/src/deployer.c
+index 78b201f..052fc98 100644
+--- a/src/deployer.c
++++ b/src/deployer.c
+@@ -83,6 +83,18 @@ sched_main(void)
+     // overwriting existing bootloader
+     udelay(100000);
+ 
++#if CONFIG_LAUNCH_APP_ADDRESS < CONFIG_FLASH_APPLICATION_ADDRESS
++    // The new Katapult launches applications below this deployer, where
++    // stale code from a previous bootloader may remain.  Erase the first
++    // page at the new application address before installing Katapult, so
++    // it is never mistaken for a valid application (Katapult then stays in
++    // bootloader mode until a real application is flashed).
++    uint32_t blank[CONFIG_BLOCK_SIZE / 4];
++    memset(blank, 0xff, sizeof(blank));
++    if (flash_write_block(CONFIG_LAUNCH_APP_ADDRESS, blank) < 0)
++        halt();
++#endif
++
+     // Write CanBoot to flash
+     const uint8_t *p = deployer_canboot_binary, *end = &p[cbsize];
+     while (p < end) {
