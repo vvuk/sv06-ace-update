@@ -19,7 +19,7 @@ These are working notes from doing this on one printer. They're written for a re
 | `mainline/dts/` | Device tree for the SV06 ACE mainboard on mainline Linux |
 | `mainline/notes/` | Research notes and a draft Armbian board file |
 | `toolhead/` | Flash the toolhead MCU over USB through Sovol's bootloader, plus a one-shot udev recovery for a toolhead that won't start, the bootloader protocol, and a Katapult patch for replacing it with Katapult over USB (step 7) |
-| `tools/` | `sercon.py` (1.5 Mbaud debug-UART helper: log, stop U‑Boot, send commands), `ramboot.sh` (boot a test kernel from RAM, no flashing), `regdump.py` (dump GRF pin/CRU/dw_mmc registers via /dev/mem, to diff vendor vs mainline), `boot-select.sh` (choose mainline or the vendor kernel at next boot), `display-fix.sh` (runtime workaround for the mainline display bugs: VOP pixel clock edge and the RK3308B mux of LCD D23; needed after each boot until the kernel patch has them. To run it automatically, install it as `/usr/local/sbin/sv06-display-fix`, `sv06-display-fix.service` in `/etc/systemd/system/` and `90-sv06-display-fix.rules` in `/etc/udev/rules.d/`; the rule starts the service when `fb0` appears, so there is nothing to enable) |
+| `tools/` | `sercon.py` (1.5 Mbaud debug-UART helper: log, stop U‑Boot, send commands), `ramboot.sh` (boot a test kernel from RAM, no flashing), `regdump.py` (dump GRF pin/CRU/dw_mmc registers via /dev/mem, to diff vendor vs mainline), `boot-select.sh` (choose mainline or the vendor kernel at next boot), `display-fix.sh` (runtime workaround for the mainline display bugs: VOP pixel clock edge and the RK3308B mux of LCD D23; needed after each boot until the kernel patch has them. To run it automatically, install it as `/usr/local/sbin/sv06-display-fix`, `sv06-display-fix.service` in `/etc/systemd/system/` and `90-sv06-display-fix.rules` in `/etc/udev/rules.d/`; the rule starts the service when `fb0` appears, so there is nothing to enable), `accel-fix.sh` (runtime workaround for the bed accelerometer reading all zeros on mainline; see step 6) |
 
 Nothing here contains Sovol's binaries or your printer's data. The scripts expect your own backup and Sovol's own files where needed.
 
@@ -251,13 +251,24 @@ Build the RTL8189FS driver out of tree from Armbian's pinned `EvilOlaf/rtl8189ES
   - **Disable the RK3308's "uart2 auto switching"** (GRF_SOC_CON13 bit 12). When no SD card is detected, the SoC reroutes UART2‑m1 onto GPIO4_D2/D3, which are SDMMC D2/D3. 1‑bit SDIO then works but 4‑bit fails: every CMD53 gives a start-bit error (RINTSTS `0x2004`) and the firmware download fails (`sdio_power_on_check: cmd52 and cmd53 is not the same`). Mainline's `drivers/soc/rockchip/grf.c` has no RK3308 entry. Our patch adds the BSP's two defaults, this one plus the "uart dma mask".
   - Optional, matching the BSP: the B‑S uses a different drive-strength encoding (SMIC: `{0,2,4,6,6,8,10,12}` mA, 3-bit). Mainline's RK3308 table makes "4 mA" really 2 mA. The DTS sets the SDMMC pins to the vendor's 6/4 mA using codes `<12>`/`<8>`.
   - Result: 4‑bit at 50 MHz. Throughput is limited by the 1×1 2.4 GHz radio (~16 Mbit/s over ssh), not by the bus.
+- **Bed accelerometer (SPI1):** `/dev/spidev1.0` appears, but without a fix every read returns `0x00`, as if no chip were there. The RK3308 has two pin sets for SPI1, and GRF register `0xff000314` bit 9 picks the one MISO listens to: 0 for GPIO3 (m0), 1 for GPIO2 (m1, used on this board). The BSP pinctrl driver sets it; mainline's has no SPI1 entry. The DTS is fine as it is. Either:
+  - **Kernel fix:** `patches/0002-sv06ace-rk3308-spi1-miso-route.patch` adds the BSP's two route entries. Apply it with `git apply -p0`, rebuild and install the kernel.
+  - **No rebuild:** set the bit at each boot. From `tools/`, as root on the printer:
+
+    ```
+    install -m 755 accel-fix.sh /usr/local/sbin/sv06-accel-fix
+    install -m 644 sv06-accel-fix.service /etc/systemd/system/
+    systemctl daemon-reload && systemctl enable --now sv06-accel-fix
+    ```
+
+    It skips the vendor kernel, and is harmless on a patched one. Then run `ACCELEROMETER_QUERY CHIP=bed` in Klipper to check the chip.
 - **USB gadget:** `libcomposite` and `usb_f_fs` are modules on mainline. Add them to `/etc/modules-load.d/` or Sovol's `usbdevice` script fails with "UDC not writable".
 - **Size limit:** the vendor `boot_android` path decompresses the kernel to 0x280000, with the FDT at 0x1f00000. A `boot.img` kernel must stay under ~28.5 MB. Armbian's config gives 29.2 MB. `sv06ace.config` drops PCI, KVM/Xen, SATA, NVMe, NUMA, hibernation and kexec, all useless on this SoC, which brings it to 26.3 MB.
 - **Modules tarball:** unpack it at `/`, but it must contain `usr/lib/modules/...` (as `build.sh` makes it). ⚠️ A tarball with a top-level `lib/` **replaces the `/lib → usr/lib` symlink** on Debian's merged /usr, and every program stops running.
 
 **Result on 6.18.68:**
 
-- Klipper is `ready` with all three MCUs: `ttyS1`, USB‑ACM to the toolhead, and spidev for the bed accelerometer.
+- Klipper is `ready` with all three MCUs: `ttyS1`, USB‑ACM to the toolhead, and the Linux host MCU for the bed accelerometer. (`ready` doesn't prove the accelerometer answers; see the SPI1 fix above.)
 - The SoC temperature reads correctly; Moonraker, Mainsail and the webcam work.
 - Wi‑Fi gets the same IP, and adb over USB‑C works.
 

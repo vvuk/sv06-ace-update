@@ -1,0 +1,15 @@
+# Runs accel-fix.sh (installed as /usr/local/sbin/sv06-accel-fix) at boot.
+# Remove both once the running kernel has patches/0002.
+[Unit]
+Description=SV06 ACE bed accelerometer SPI1 routing workaround (mainline kernel)
+# The vendor 5.10 kernel sets this bit itself.
+ConditionKernelVersion=>=6.0
+Before=klipper-mcu.service klipper.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/sv06-accel-fix
+
+[Install]
+WantedBy=multi-user.target

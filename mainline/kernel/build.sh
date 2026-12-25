@@ -4,7 +4,7 @@
 #   plus an Android boot.img that Sovol's vendor U-Boot 2017.09 can boot.
 #
 # Prerequisites (see README.md, section 6):
-#   - linux-stable v6.18.y checkout in $LINUX_SRC with patches/*.patch applied (git apply)
+#   - linux-stable v6.18.y checkout in $LINUX_SRC with patches/*.patch applied (git apply -p0)
 #   - armbian/build checkout (for config/kernel/linux-rockchip64-current.config)
 #   - EvilOlaf/rtl8189ES_linux checkout (Armbian pins commit ce7139592e5b)
 #   - Rockchip resource_tool (build from scripts/resource_tool.c of any Rockchip BSP kernel)
