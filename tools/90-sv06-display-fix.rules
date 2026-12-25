@@ -1,0 +1,2 @@
+# Start the display workaround once the Rockchip DRM framebuffer exists.
+ACTION=="add", SUBSYSTEM=="graphics", KERNEL=="fb0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="sv06-display-fix.service"

@@ -1,0 +1,16 @@
+# Runs display-fix.sh (installed as /usr/local/sbin/sv06-display-fix) at boot.
+# Started by 90-sv06-display-fix.rules when fb0 appears, so there is no [Install]
+# section and nothing to enable. Remove both once the kernel patch has the fixes.
+[Unit]
+Description=SV06 ACE display register workaround (mainline kernel)
+# Never touch these registers under the vendor 5.10 kernel, which sets them itself.
+ConditionKernelVersion=>=6.0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# fb0 is announced just before fbcon's first modeset, which would undo the VOP
+# part. Wait for the output to be enabled, then let that modeset finish.
+ExecStartPre=/bin/sh -c 'until grep -qx enabled /sys/class/drm/card*-*/enabled; do sleep 0.2; done; sleep 1'
+ExecStart=/usr/local/sbin/sv06-display-fix
+TimeoutStartSec=30
